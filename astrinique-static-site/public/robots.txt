@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://astral-intelligence.lovable.app/sitemap.xml
