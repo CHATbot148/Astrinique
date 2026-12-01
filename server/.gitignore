@@ -1,0 +1,6 @@
+# Astrinique Server
+
+node_modules/
+data/
+*.db
+.env

@@ -1,0 +1,13 @@
+# Astrinique
+
+> Astrinique is an independent software and technology company in Nigeria building Astraz, LocoVend, and bespoke digital products for clients worldwide.
+
+## Pages
+
+- [Home](/index.html): Overview of Astrinique, Astraz, and LocoVend.
+- [About](/about.html): Founder's note and company principles.
+- [Services](/services.html): Digital experiences, e-commerce, mobile apps, AI products, and custom software.
+- [Pricing](/pricing.html): Transparent starting estimates.
+- [Astraz](/astraz.html): Intelligent assistant for research, writing, and code.
+- [LocoVend](/locovend.html): Hyperlocal digital marketplace — Find Near, Buy Here.
+- [Start a Project](/request.html): Project enquiry form.

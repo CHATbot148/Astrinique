@@ -1,0 +1,23 @@
+{
+  "name": "astrinique-server",
+  "version": "1.0.0",
+  "description": "Astrinique backend — Auth, Database, Email (Brevo)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "init-db": "node init-db.js"
+  },
+  "dependencies": {
+    "express": "^4.21.0",
+    "cors": "^2.8.5",
+    "helmet": "^7.1.0",
+    "bcryptjs": "^2.4.3",
+    "jsonwebtoken": "^9.0.2",
+    "better-sqlite3": "^11.3.0",
+    "express-rate-limit": "^7.4.0",
+    "cookie-parser": "^1.4.6",
+    "uuid": "^10.0.0",
+    "sib-api-v3-sdk": "^8.5.0"
+  }
+}
