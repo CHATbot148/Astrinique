@@ -17,8 +17,8 @@ module.exports = {
 
   // Brevo (Sendinblue) API
   BREVO_API_KEY: requiredEnv('BREVO_API_KEY'),
-  BREVO_SENDER_EMAIL: 'hello@astrinique.com.ng',
-  BREVO_SENDER_NAME: 'Astrinique',
+  BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL || 'hello@astrinique.com.ng',
+  BREVO_SENDER_NAME: process.env.BREVO_SENDER_NAME || 'Astrinique',
 
   // Google OAuth 2.0
   GOOGLE_CLIENT_ID: requiredEnv('GOOGLE_CLIENT_ID'),

@@ -18,4 +18,4 @@ The root `index.html` is the home page. Other pages are standalone files such as
 
 ## Backend
 
-The Node.js backend is in `server/`. Install its dependencies with `npm install` from that directory, then configure the variables listed in `server/.env.example` in the server process environment before starting it with `npm start`. Do not commit real credentials.
+The Node.js backend is in `server/`. On Windows, run `start-server.bat` from the project root; it uses the local Node runtime when available. For manual startup, use Node 22 from `server/`, install dependencies with `npm install`, copy `.env.example` to `.env`, and set your credentials there before running `npm start`. The backend loads that file at startup; `.env` is ignored by Git and must never be committed.

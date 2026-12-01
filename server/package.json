@@ -17,6 +17,7 @@
     "better-sqlite3": "^11.3.0",
     "express-rate-limit": "^7.4.0",
     "cookie-parser": "^1.4.6",
+    "dotenv": "^18.0.10",
     "uuid": "^10.0.0",
     "sib-api-v3-sdk": "^8.5.0"
   }
