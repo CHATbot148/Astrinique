@@ -35,7 +35,7 @@ router.post('/', async (req, res) => {
 
     // Store in database
     const contactId = uuidv4();
-    db.prepare(
+    await db.prepare(
       'INSERT INTO contacts (id, name, email, phone, project, budget, timeline, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(contactId, name, email, phone || null, project || null, budget || null, timeline || null, description);
 

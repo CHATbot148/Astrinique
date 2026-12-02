@@ -1,106 +1,79 @@
 /* ═══════════════════════════════════════════════════════════════════
-   Database Configuration — SQLite via better-sqlite3
-   Secure local database for users, sessions, OTP codes, and contacts
+   Database Configuration — PostgreSQL via node-postgres
    ═══════════════════════════════════════════════════════════════════ */
 
-const Database = require('better-sqlite3');
-const path = require('path');
-const fs = require('fs');
+const { Pool } = require('pg');
 
-const dataDir = path.join(__dirname, 'data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
+if (!process.env.DATABASE_URL) {
+  throw new Error('Missing required environment variable: DATABASE_URL');
 }
 
-const dbPath = path.join(dataDir, 'astrinique.db');
-const db = new Database(dbPath);
+const databaseUrl = new URL(process.env.DATABASE_URL);
+['sslmode', 'sslcert', 'sslkey', 'sslrootcert'].forEach((key) => {
+  databaseUrl.searchParams.delete(key);
+});
 
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+const pool = new Pool({
+  connectionString: databaseUrl.toString(),
+  ssl: { rejectUnauthorized: true },
+  max: 5,
+  connectionTimeoutMillis: 10000,
+  idleTimeoutMillis: 30000
+});
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    password_hash TEXT,
-    google_id TEXT UNIQUE,
-    avatar_url TEXT,
-    phone TEXT DEFAULT '',
-    company TEXT DEFAULT '',
-    location TEXT DEFAULT '',
-    bio TEXT DEFAULT '',
-    email_verified INTEGER DEFAULT 0,
-    created_at TEXT DEFAULT (datetime('now')),
-    updated_at TEXT DEFAULT (datetime('now'))
-  );
+pool.on('error', (error) => {
+  console.error('[Database Pool Error]', error.message);
+});
 
-  CREATE TABLE IF NOT EXISTS verification_codes (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    email TEXT NOT NULL,
-    purpose TEXT NOT NULL, -- 'signup' | 'login' | 'change_password' | 'delete_account'
-    code_hash TEXT NOT NULL,
-    expires_at TEXT NOT NULL,
-    used INTEGER DEFAULT 0,
-    created_at TEXT DEFAULT (datetime('now')),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  );
+function toPostgresPlaceholders(sql) {
+  let index = 0;
+  return sql.replace(/\?/g, () => `$${++index}`);
+}
 
-  CREATE TABLE IF NOT EXISTS password_resets (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    token TEXT UNIQUE NOT NULL,
-    expires_at TEXT NOT NULL,
-    used INTEGER DEFAULT 0,
-    created_at TEXT DEFAULT (datetime('now')),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  );
+function createStatement(query, sql) {
+  const statement = toPostgresPlaceholders(sql);
+  return {
+    async get(...values) {
+      const result = await query(statement, values);
+      return result.rows[0] || null;
+    },
+    async all(...values) {
+      const result = await query(statement, values);
+      return result.rows;
+    },
+    async run(...values) {
+      return query(statement, values);
+    }
+  };
+}
 
-  CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    token_hash TEXT NOT NULL,
-    expires_at TEXT NOT NULL,
-    created_at TEXT DEFAULT (datetime('now')),
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS contacts (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    email TEXT NOT NULL,
-    phone TEXT,
-    project TEXT,
-    budget TEXT,
-    timeline TEXT,
-    description TEXT NOT NULL,
-    status TEXT DEFAULT 'new',
-    created_at TEXT DEFAULT (datetime('now'))
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
-  CREATE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id);
-  CREATE INDEX IF NOT EXISTS idx_verif_user_purpose ON verification_codes(user_id, purpose);
-  CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token);
-  CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
-  CREATE INDEX IF NOT EXISTS idx_contacts_status ON contacts(status);
-`);
-
-// Safely migrate existing users table if columns are missing
-const existingCols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
-const extraCols = [
-  ['phone', "TEXT DEFAULT ''"],
-  ['company', "TEXT DEFAULT ''"],
-  ['location', "TEXT DEFAULT ''"],
-  ['bio', "TEXT DEFAULT ''"]
-];
-for (const [col, def] of extraCols) {
-  if (!existingCols.includes(col)) {
-    db.exec(`ALTER TABLE users ADD COLUMN ${col} ${def}`);
+async function transaction(callback) {
+  const client = await pool.connect();
+  let releaseError;
+  try {
+    await client.query('BEGIN');
+    const tx = {
+      prepare: (sql) => createStatement(client.query.bind(client), sql)
+    };
+    const result = await callback(tx);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch (rollbackError) {
+      releaseError = rollbackError;
+      console.error('[Database Rollback Error]', rollbackError.message);
+    }
+    throw error;
+  } finally {
+    client.release(releaseError);
   }
 }
 
-console.log('  ✳ Database initialized at', dbPath);
-
-module.exports = db;
+module.exports = {
+  prepare: (sql) => createStatement(pool.query.bind(pool), sql),
+  query: (sql, values = []) => pool.query(sql, values),
+  transaction,
+  close: () => pool.end()
+};

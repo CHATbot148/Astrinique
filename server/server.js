@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════════════════
    Astrinique Backend Server
-   Express + SQLite + Brevo (Sendinblue) + JWT Auth + Google OAuth
+   Express + PostgreSQL + Brevo (Sendinblue) + JWT Auth + Google OAuth
    ═══════════════════════════════════════════════════════════════════ */
 
 const path = require('path');
@@ -12,11 +12,13 @@ const helmet = require('helmet');
 const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
 
+const db = require('./db');
 const authRoutes = require('./routes/auth');
 const contactRoutes = require('./routes/contact');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+app.set('trust proxy', 1);
 
 /* ── Security ── */
 app.use(helmet({
@@ -73,7 +75,12 @@ app.use('/api/contact', contactRoutes);
 
 /* ── Health check ── */
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  db.query('SELECT 1')
+    .then(() => res.json({ status: 'ok', timestamp: new Date().toISOString() }))
+    .catch((err) => {
+      console.error('[Health Check Error]', err.message);
+      res.status(503).json({ status: 'unavailable' });
+    });
 });
 
 /* ── Serve static files in production ── */
@@ -96,7 +103,7 @@ app.use((err, req, res, next) => {
 
 /* ── Start ── */
 app.listen(PORT, () => {
-  console.log(`\n  ✳ Astrinique server running on http://localhost:${PORT}`);
+  console.log(`\n  ✳ Astrinique server running on port ${PORT}`);
   console.log(`  ✳ Environment: ${process.env.NODE_ENV || 'development'}\n`);
 });
 

@@ -38,52 +38,64 @@ function generateOtpCode() {
   return String(crypto.randomInt(100000, 999999));
 }
 
-function issueOtp(userId, email, purpose) {
+async function issueOtp(userId, email, purpose) {
   const code = generateOtpCode();
   const id = uuidv4();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 minutes
-  db.prepare('UPDATE verification_codes SET used = 1 WHERE user_id = ? AND purpose = ? AND used = 0')
-    .run(userId, purpose);
-  db.prepare(
-    'INSERT INTO verification_codes (id, user_id, email, purpose, code_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(id, userId, email.toLowerCase(), purpose, hashValue(code), expiresAt);
+  await db.transaction(async (tx) => {
+    await tx.prepare('SELECT id FROM users WHERE id = ? FOR UPDATE').get(userId);
+    await tx.prepare('UPDATE verification_codes SET used = 1 WHERE user_id = ? AND purpose = ? AND used = 0')
+      .run(userId, purpose);
+    await tx.prepare(
+      'INSERT INTO verification_codes (id, user_id, email, purpose, code_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(id, userId, email.toLowerCase(), purpose, hashValue(code), expiresAt);
+  });
   return code;
 }
 
-function verifyOtp(userId, purpose, code) {
+async function verifyOtp(userId, purpose, code) {
   const codeHash = hashValue(String(code).trim());
-  const row = db.prepare(
-    "SELECT * FROM verification_codes WHERE user_id = ? AND purpose = ? AND code_hash = ? AND used = 0 AND expires_at > CURRENT_TIMESTAMP"
-  ).get(userId, purpose, codeHash);
-  if (!row) return false;
-  db.prepare('UPDATE verification_codes SET used = 1 WHERE id = ?').run(row.id);
-  return true;
+  return db.transaction(async (tx) => {
+    const row = await tx.prepare(
+      "SELECT * FROM verification_codes WHERE user_id = ? AND purpose = ? AND code_hash = ? AND used = 0 AND expires_at > CURRENT_TIMESTAMP FOR UPDATE"
+    ).get(userId, purpose, codeHash);
+    if (!row) return false;
+    await tx.prepare('UPDATE verification_codes SET used = 1 WHERE id = ?').run(row.id);
+    return true;
+  });
 }
 
-function createSession(user) {
+async function createSession(user) {
   const token = generateToken(user);
   const sessionId = uuidv4();
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-  db.prepare('INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)')
+  await db.prepare('INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)')
     .run(sessionId, user.id, hashValue(token), expiresAt);
   return token;
 }
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Not authenticated.' });
+  }
+
+  const token = authHeader.split(' ')[1];
+  let decoded;
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Not authenticated.' });
-    }
-    const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, config.JWT_SECRET);
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(decoded.id);
+    decoded = jwt.verify(token, config.JWT_SECRET);
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired session.' });
+  }
+
+  try {
+    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(decoded.id);
     if (!user) return res.status(401).json({ error: 'User not found.' });
     req.user = user;
     req.token = token;
     next();
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired session.' });
+  } catch (err) {
+    next(err);
   }
 }
 
@@ -114,7 +126,7 @@ router.post('/signup', async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const existing = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
+    const existing = await db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
     const salt = await bcrypt.genSalt(12);
     const passwordHash = await bcrypt.hash(password, salt);
 
@@ -124,15 +136,15 @@ router.post('/signup', async (req, res) => {
         return res.status(409).json({ error: 'An account with this email already exists.' });
       }
       userId = existing.id;
-      db.prepare('UPDATE users SET name = ?, password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      await db.prepare('UPDATE users SET name = ?, password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
         .run(name.trim(), passwordHash, userId);
     } else {
       userId = uuidv4();
-      db.prepare('INSERT INTO users (id, name, email, password_hash, email_verified) VALUES (?, ?, ?, ?, 0)')
+      await db.prepare('INSERT INTO users (id, name, email, password_hash, email_verified) VALUES (?, ?, ?, ?, 0)')
         .run(userId, name.trim(), cleanEmail, passwordHash);
     }
 
-    const code = issueOtp(userId, cleanEmail, 'signup');
+    const code = await issueOtp(userId, cleanEmail, 'signup');
     await sendVerificationCodeEmail(cleanEmail, name.trim(), code, 'signup');
 
     res.status(200).json({
@@ -156,7 +168,7 @@ router.post('/login', async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
+    const user = await db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
     if (!user) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
@@ -169,7 +181,7 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
-    const code = issueOtp(user.id, cleanEmail, 'login');
+    const code = await issueOtp(user.id, cleanEmail, 'login');
     await sendVerificationCodeEmail(cleanEmail, user.name, code, 'login');
 
     res.json({
@@ -196,23 +208,23 @@ router.post('/verify-code', async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
+    const user = await db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
     if (!user) {
       return res.status(400).json({ error: 'Invalid verification code.' });
     }
 
-    const ok = verifyOtp(user.id, purpose, code);
+    const ok = await verifyOtp(user.id, purpose, code);
     if (!ok) {
       return res.status(400).json({ error: 'Invalid or expired 6-digit code.' });
     }
 
     if (purpose === 'signup' && !user.email_verified) {
-      db.prepare('UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(user.id);
+      await db.prepare('UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(user.id);
       sendWelcomeEmail(user.email, user.name).catch(err => console.error('[Welcome Email Error]', err.message));
     }
 
-    const freshUser = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
-    const token = createSession(freshUser);
+    const freshUser = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+    const token = await createSession(freshUser);
 
     res.json({
       message: purpose === 'signup' ? 'Account verified and created.' : 'Signed in successfully.',
@@ -233,11 +245,11 @@ router.post('/resend-code', async (req, res) => {
       return res.status(400).json({ error: 'Valid email and purpose are required.' });
     }
     const cleanEmail = email.trim().toLowerCase();
-    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
+    const user = await db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
     if (!user) {
       return res.json({ message: 'If an account exists, a new code has been sent.' });
     }
-    const code = issueOtp(user.id, cleanEmail, purpose);
+    const code = await issueOtp(user.id, cleanEmail, purpose);
     await sendVerificationCodeEmail(cleanEmail, user.name, code, purpose);
     res.json({ message: `A new 6-digit code has been sent to ${cleanEmail}.` });
   } catch (err) {
@@ -252,7 +264,7 @@ router.post('/forgot-password', async (req, res) => {
     const { email } = req.body;
     if (!email) return res.status(400).json({ error: 'Email is required.' });
 
-    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email.trim().toLowerCase());
+    const user = await db.prepare('SELECT * FROM users WHERE email = ?').get(email.trim().toLowerCase());
     if (!user) {
       return res.json({ message: 'If an account exists, a reset link has been sent.' });
     }
@@ -261,9 +273,12 @@ router.post('/forgot-password', async (req, res) => {
     const resetId = uuidv4();
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
-    db.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0').run(user.id);
-    db.prepare('INSERT INTO password_resets (id, user_id, token, expires_at) VALUES (?, ?, ?, ?)')
-      .run(resetId, user.id, hashValue(resetToken), expiresAt);
+    await db.transaction(async (tx) => {
+      await tx.prepare('SELECT id FROM users WHERE id = ? FOR UPDATE').get(user.id);
+      await tx.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0').run(user.id);
+      await tx.prepare('INSERT INTO password_resets (id, user_id, token, expires_at) VALUES (?, ?, ?, ?)')
+        .run(resetId, user.id, hashValue(resetToken), expiresAt);
+    });
 
     await sendPasswordResetEmail(user.email, user.name, resetToken, config.getSiteUrl(req));
     res.json({ message: 'If an account exists, a reset link has been sent.' });
@@ -280,7 +295,7 @@ router.post('/reset-password', async (req, res) => {
     if (!token || !password) return res.status(400).json({ error: 'Token and new password are required.' });
     if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
 
-    const reset = db.prepare(
+    const reset = await db.prepare(
       'SELECT * FROM password_resets WHERE token = ? AND used = 0'
     ).get(hashValue(token));
 
@@ -291,13 +306,26 @@ router.post('/reset-password', async (req, res) => {
     const salt = await bcrypt.genSalt(12);
     const passwordHash = await bcrypt.hash(password, salt);
 
-    db.prepare('UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-      .run(passwordHash, reset.user_id);
-    db.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').run(reset.id);
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(reset.user_id);
+    await db.transaction(async (tx) => {
+      const currentReset = await tx.prepare(
+        'SELECT id FROM password_resets WHERE id = ? AND used = 0 AND expires_at > CURRENT_TIMESTAMP FOR UPDATE'
+      ).get(reset.id);
+      if (!currentReset) {
+        const error = new Error('Reset link was already used or expired.');
+        error.code = 'INVALID_RESET';
+        throw error;
+      }
+      await tx.prepare('UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(passwordHash, reset.user_id);
+      await tx.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').run(reset.id);
+      await tx.prepare('DELETE FROM sessions WHERE user_id = ?').run(reset.user_id);
+    });
 
     res.json({ message: 'Password updated successfully.' });
   } catch (err) {
+    if (err.code === 'INVALID_RESET') {
+      return res.status(400).json({ error: 'Invalid or expired reset link. Please request a new one.' });
+    }
     console.error('[Reset Password Error]', err);
     res.status(500).json({ error: 'Could not reset password. Please try again.' });
   }
@@ -359,24 +387,24 @@ router.get('/google/callback', async (req, res) => {
     }
 
     const cleanEmail = googleUser.email.toLowerCase();
-    let user = db.prepare('SELECT * FROM users WHERE google_id = ? OR email = ?')
+    let user = await db.prepare('SELECT * FROM users WHERE google_id = ? OR email = ?')
       .get(googleUser.sub, cleanEmail);
 
     if (user) {
-      db.prepare(
+      await db.prepare(
         'UPDATE users SET google_id = ?, avatar_url = ?, email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
       ).run(googleUser.sub, googleUser.picture || user.avatar_url, user.id);
-      user = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+      user = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
     } else {
       const userId = uuidv4();
-      db.prepare(
+      await db.prepare(
         'INSERT INTO users (id, name, email, google_id, avatar_url, email_verified) VALUES (?, ?, ?, ?, ?, 1)'
       ).run(userId, googleUser.name || cleanEmail.split('@')[0], cleanEmail, googleUser.sub, googleUser.picture || null);
-      user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+      user = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
       sendWelcomeEmail(user.email, user.name).catch(err => console.error('[Welcome Email Error]', err.message));
     }
 
-    const token = createSession(user);
+    const token = await createSession(user);
     res.redirect(`${siteUrl}/dashboard.html?token=${encodeURIComponent(token)}`);
   } catch (err) {
     console.error('[Google Auth Error]', err);
@@ -447,14 +475,14 @@ router.get('/me', requireAuth, (req, res) => {
 });
 
 /* ── PUT /api/auth/profile — Edit non-confidential info (excluding email) ── */
-router.put('/profile', requireAuth, (req, res) => {
+router.put('/profile', requireAuth, async (req, res) => {
   try {
     const { name, phone, company, location, bio } = req.body;
     if (!name || !name.trim()) {
       return res.status(400).json({ error: 'Name cannot be empty.' });
     }
 
-    db.prepare(`
+    await db.prepare(`
       UPDATE users
       SET name = ?, phone = ?, company = ?, location = ?, bio = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
@@ -467,7 +495,7 @@ router.put('/profile', requireAuth, (req, res) => {
       req.user.id
     );
 
-    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    const updated = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     res.json({ message: 'Profile updated successfully.', user: sanitizeUser(updated) });
   } catch (err) {
     console.error('[Profile Update Error]', err);
@@ -491,7 +519,7 @@ router.post('/change-password/request', requireAuth, async (req, res) => {
       return res.status(401).json({ error: 'Current password is incorrect.' });
     }
 
-    const code = issueOtp(req.user.id, req.user.email, 'change_password');
+    const code = await issueOtp(req.user.id, req.user.email, 'change_password');
     await sendVerificationCodeEmail(req.user.email, req.user.name, code, 'change_password');
 
     res.json({ message: `Verification code sent to ${req.user.email}.` });
@@ -502,19 +530,24 @@ router.post('/change-password/request', requireAuth, async (req, res) => {
 });
 
 /* ── POST /api/auth/change-password/verify — Verify 6-digit OTP & issue short-lived change token ── */
-router.post('/change-password/verify', requireAuth, (req, res) => {
-  const { code } = req.body;
-  if (!code) return res.status(400).json({ error: 'Verification code is required.' });
+router.post('/change-password/verify', requireAuth, async (req, res) => {
+  try {
+    const { code } = req.body;
+    if (!code) return res.status(400).json({ error: 'Verification code is required.' });
 
-  const ok = verifyOtp(req.user.id, 'change_password', code);
-  if (!ok) return res.status(400).json({ error: 'Invalid or expired 6-digit code.' });
+    const ok = await verifyOtp(req.user.id, 'change_password', code);
+    if (!ok) return res.status(400).json({ error: 'Invalid or expired 6-digit code.' });
 
-  const changeToken = jwt.sign(
-    { id: req.user.id, action: 'change_password' },
-    config.JWT_SECRET,
-    { expiresIn: '10m' }
-  );
-  res.json({ message: 'Code verified. You may now set a new password.', changeToken });
+    const changeToken = jwt.sign(
+      { id: req.user.id, action: 'change_password' },
+      config.JWT_SECRET,
+      { expiresIn: '10m' }
+    );
+    res.json({ message: 'Code verified. You may now set a new password.', changeToken });
+  } catch (err) {
+    console.error('[Change Password Verify Error]', err);
+    res.status(500).json({ error: 'Could not verify the code. Please try again.' });
+  }
 });
 
 /* ── POST /api/auth/change-password/confirm — Save new password ── */
@@ -528,27 +561,32 @@ router.post('/change-password/confirm', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'New password must be at least 8 characters.' });
     }
 
-    const decoded = jwt.verify(changeToken, config.JWT_SECRET);
+    let decoded;
+    try {
+      decoded = jwt.verify(changeToken, config.JWT_SECRET);
+    } catch {
+      return res.status(400).json({ error: 'Authorization expired. Please verify again.' });
+    }
     if (decoded.id !== req.user.id || decoded.action !== 'change_password') {
       return res.status(403).json({ error: 'Invalid password change authorization.' });
     }
 
     const salt = await bcrypt.genSalt(12);
     const passwordHash = await bcrypt.hash(newPassword, salt);
-    db.prepare('UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+    await db.prepare('UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
       .run(passwordHash, req.user.id);
 
     res.json({ message: 'Your password has been updated.' });
   } catch (err) {
-    console.error('[Change Password Confirm Error]', err.message);
-    res.status(400).json({ error: 'Authorization expired. Please verify again.' });
+    console.error('[Change Password Confirm Error]', err);
+    res.status(500).json({ error: 'Could not update your password. Please try again.' });
   }
 });
 
 /* ── POST /api/auth/delete-account/request — Send 6-digit OTP ── */
 router.post('/delete-account/request', requireAuth, async (req, res) => {
   try {
-    const code = issueOtp(req.user.id, req.user.email, 'delete_account');
+    const code = await issueOtp(req.user.id, req.user.email, 'delete_account');
     await sendVerificationCodeEmail(req.user.email, req.user.name, code, 'delete_account');
     res.json({ message: `A 6-digit verification code has been sent to ${req.user.email}.` });
   } catch (err) {
@@ -558,52 +596,66 @@ router.post('/delete-account/request', requireAuth, async (req, res) => {
 });
 
 /* ── POST /api/auth/delete-account/verify — Verify 6-digit OTP ── */
-router.post('/delete-account/verify', requireAuth, (req, res) => {
-  const { code } = req.body;
-  if (!code) return res.status(400).json({ error: 'Verification code is required.' });
+router.post('/delete-account/verify', requireAuth, async (req, res) => {
+  try {
+    const { code } = req.body;
+    if (!code) return res.status(400).json({ error: 'Verification code is required.' });
 
-  const ok = verifyOtp(req.user.id, 'delete_account', code);
-  if (!ok) return res.status(400).json({ error: 'Invalid or expired 6-digit code.' });
+    const ok = await verifyOtp(req.user.id, 'delete_account', code);
+    if (!ok) return res.status(400).json({ error: 'Invalid or expired 6-digit code.' });
 
-  const deleteToken = jwt.sign(
-    { id: req.user.id, action: 'delete_account' },
-    config.JWT_SECRET,
-    { expiresIn: '10m' }
-  );
-  res.json({ message: 'Code verified.', deleteToken });
+    const deleteToken = jwt.sign(
+      { id: req.user.id, action: 'delete_account' },
+      config.JWT_SECRET,
+      { expiresIn: '10m' }
+    );
+    res.json({ message: 'Code verified.', deleteToken });
+  } catch (err) {
+    console.error('[Delete Account Verify Error]', err);
+    res.status(500).json({ error: 'Could not verify the code. Please try again.' });
+  }
 });
 
 /* ── DELETE /api/auth/delete-account — Permanently delete account ── */
-router.delete('/delete-account', requireAuth, (req, res) => {
+router.delete('/delete-account', requireAuth, async (req, res) => {
+  let decoded;
   try {
     const { deleteToken } = req.body;
     if (!deleteToken) {
       return res.status(400).json({ error: 'Deletion authorization token is required.' });
     }
 
-    const decoded = jwt.verify(deleteToken, config.JWT_SECRET);
-    if (decoded.id !== req.user.id || decoded.action !== 'delete_account') {
-      return res.status(403).json({ error: 'Invalid deletion authorization.' });
-    }
-
-    db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
-    res.json({ message: 'Your account has been permanently deleted.' });
+    decoded = jwt.verify(deleteToken, config.JWT_SECRET);
   } catch {
     res.status(400).json({ error: 'Deletion authorization expired. Please try again.' });
+    return;
+  }
+
+  if (decoded.id !== req.user.id || decoded.action !== 'delete_account') {
+    return res.status(403).json({ error: 'Invalid deletion authorization.' });
+  }
+
+  try {
+    await db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id);
+    res.json({ message: 'Your account has been permanently deleted.' });
+  } catch (err) {
+    console.error('[Delete Account Error]', err);
+    res.status(500).json({ error: 'Could not delete your account. Please try again.' });
   }
 });
 
 /* ── POST /api/auth/logout ── */
-router.post('/logout', (req, res) => {
+router.post('/logout', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1];
-      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashValue(token));
+      await db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashValue(token));
     }
     res.json({ message: 'Signed out successfully.' });
-  } catch {
-    res.json({ message: 'Signed out.' });
+  } catch (err) {
+    console.error('[Logout Error]', err);
+    res.status(500).json({ error: 'Could not sign out. Please try again.' });
   }
 });
 

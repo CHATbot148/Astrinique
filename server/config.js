@@ -10,6 +10,10 @@ const requiredEnv = (name) => {
   return value;
 };
 
+if (process.env.NODE_ENV === 'production' && !process.env.API_BASE_URL) {
+  throw new Error('Missing required environment variable: API_BASE_URL');
+}
+
 module.exports = {
   // JWT
   JWT_SECRET: requiredEnv('JWT_SECRET'),
@@ -23,15 +27,16 @@ module.exports = {
   // Google OAuth 2.0
   GOOGLE_CLIENT_ID: requiredEnv('GOOGLE_CLIENT_ID'),
   GOOGLE_CLIENT_SECRET: requiredEnv('GOOGLE_CLIENT_SECRET'),
+  API_BASE_URL: process.env.API_BASE_URL || 'http://127.0.0.1:3000',
 
   // Redirect URLs
   getGoogleRedirectUri: (req) => {
     if (process.env.NODE_ENV === 'production') {
-      return 'https://astrinique.com.ng/api/auth/google/callback';
+      return `${module.exports.API_BASE_URL.replace(/\/+$/, '')}/api/auth/google/callback`;
     }
     const host = req?.get?.('host') || '127.0.0.1:3000';
     if (host.includes('astrinique.com.ng')) {
-      return 'https://astrinique.com.ng/api/auth/google/callback';
+      return `${module.exports.API_BASE_URL.replace(/\/+$/, '')}/api/auth/google/callback`;
     }
     return 'http://127.0.0.1:3000/api/auth/google/callback';
   },

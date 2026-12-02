@@ -8,7 +8,7 @@ const API_BASE = (() => {
   const host = location.hostname;
   const port = location.port;
   if (host === '127.0.0.1' && port === '5500') return 'http://127.0.0.1:3000';
-  if (host === 'astrinique.com.ng' || host.endsWith('.astrinique.com.ng')) return 'https://astrinique.com.ng';
+  if (host === 'astrinique.com.ng' || host.endsWith('.astrinique.com.ng')) return 'https://api.astrinique.com.ng';
   return '';
 })();
 
